@@ -325,3 +325,68 @@ describe("admin insights and user management", () => {
     assert.equal((await request("DELETE", `/admin/users/${otherAdmin.user.id}`, { token: admin.token })).status, 409);
   });
 });
+
+describe("tracking modes never affect each other", () => {
+  const summaryOf = ({ recentExpenses, ...summary }) => ({ ...summary, recentExpenseIds: recentExpenses.map(({ _id }) => _id) });
+
+  async function setUp() {
+    const { token } = await signedInUser();
+    await request("PUT", "/budgets", { token, body: { year: 2026, month: 10, amount: 5000 } });
+    await request("POST", "/expenses", { token, body: expenseBody({ amount: 1200, trackingMode: "budget" }) });
+    await request("POST", "/expenses", { token, body: expenseBody({ amount: 400, trackingMode: "free" }) });
+    return token;
+  }
+
+  test("adding 1000 as free leaves the budget dashboard unchanged", async () => {
+    const token = await setUp();
+    const before = await request("GET", "/dashboard?year=2026&month=10&trackingMode=budget", { token });
+    assert.deepEqual(
+      { totalSpent: before.body.totalSpent, remaining: before.body.remaining, budgetStatus: before.body.budgetStatus },
+      { totalSpent: 1200, remaining: 3800, budgetStatus: "within" }
+    );
+
+    const added = await request("POST", "/expenses", { token, body: expenseBody({ amount: 1000, trackingMode: "free" }) });
+    assert.equal(added.status, 201);
+
+    const after = await request("GET", "/dashboard?year=2026&month=10&trackingMode=budget", { token });
+    assert.deepEqual(summaryOf(after.body), summaryOf(before.body));
+    const free = await request("GET", "/dashboard?year=2026&month=10&trackingMode=free", { token });
+    assert.equal(free.body.totalSpent, 1400);
+    assert.equal(free.body.totalBudgetUsed, 1400);
+  });
+
+  test("adding 1000 as budget leaves the free dashboard unchanged", async () => {
+    const token = await setUp();
+    const before = await request("GET", "/dashboard?year=2026&month=10&trackingMode=free", { token });
+    assert.deepEqual(
+      { totalSpent: before.body.totalSpent, totalBudgetUsed: before.body.totalBudgetUsed, budget: before.body.budget, remaining: before.body.remaining, budgetStatus: before.body.budgetStatus },
+      { totalSpent: 400, totalBudgetUsed: 400, budget: 0, remaining: 0, budgetStatus: "not-set" }
+    );
+
+    const added = await request("POST", "/expenses", { token, body: expenseBody({ amount: 1000, trackingMode: "budget" }) });
+    assert.equal(added.status, 201);
+
+    const after = await request("GET", "/dashboard?year=2026&month=10&trackingMode=free", { token });
+    assert.deepEqual(summaryOf(after.body), summaryOf(before.body));
+    const budget = await request("GET", "/dashboard?year=2026&month=10&trackingMode=budget", { token });
+    assert.equal(budget.body.totalSpent, 2200);
+    assert.equal(budget.body.remaining, 2800);
+  });
+
+  test("requests without trackingMode behave as budget", async () => {
+    const token = await setUp();
+    const created = await request("POST", "/expenses", { token, body: expenseBody({ amount: 1000 }) });
+    assert.equal(created.body.expense.trackingMode, "budget");
+
+    const implicitDashboard = await request("GET", "/dashboard?year=2026&month=10", { token });
+    const budgetDashboard = await request("GET", "/dashboard?year=2026&month=10&trackingMode=budget", { token });
+    assert.deepEqual(implicitDashboard.body, budgetDashboard.body);
+    assert.equal(implicitDashboard.body.trackingMode, "budget");
+    assert.equal(implicitDashboard.body.totalSpent, 2200);
+
+    const implicitList = await request("GET", "/expenses", { token });
+    const budgetList = await request("GET", "/expenses?trackingMode=budget", { token });
+    assert.deepEqual(implicitList.body, budgetList.body);
+    assert.equal(implicitList.body.pagination.total, 2);
+  });
+});
