@@ -117,6 +117,7 @@ Any request that leaves out `trackingMode` behaves as `budget`, exactly as befor
 | `PUT`    | `/api/budgets`                      | Signed in | Create or update a monthly budget.                                 |
 | `GET`    | `/api/dashboard?year=2026&month=10` | Signed in | Return personal monthly spending and budget summaries.             |
 | `GET`    | `/api/admin/insights`               | Admin     | Return platform-wide metrics and recent activity.                  |
+| `GET`    | `/api/admin/users`                  | Admin     | List all users: `page`, `limit` (max 100), `search`, `status=pending|approved`. |
 | `PATCH`  | `/api/admin/users/:id/approve`      | Admin     | Approve a pending account so the user can sign in.                 |
 | `DELETE` | `/api/admin/users/:id`              | Admin     | Delete a user with all their expenses and budgets.                 |
 

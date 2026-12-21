@@ -390,3 +390,91 @@ describe("tracking modes never affect each other", () => {
     assert.equal(implicitList.body.pagination.total, 2);
   });
 });
+
+describe("admin user list", () => {
+  test("requires an admin: no token gets 401, a non-admin gets 403", async () => {
+    const { token } = await signedInUser();
+    assert.equal((await request("GET", "/admin/users")).status, 401);
+    assert.equal((await request("GET", "/admin/users", { token })).status, 403);
+  });
+
+  test("paginates newest first, 20 per page by default", async () => {
+    const admin = await signedInUser({ role: "admin" });
+    const start = Date.UTC(2026, 0, 1);
+    // 24 users plus the admin = 25, each created a minute apart so the order is known.
+    await User.insertMany(Array.from({ length: 24 }, (_, index) => ({
+      name: `Member ${String(index + 1).padStart(2, "0")}`,
+      email: `member${index + 1}@example.com`,
+      passwordHash: "hash",
+      approvalStatus: "approved",
+      createdAt: new Date(start + index * 60_000)
+    })));
+
+    const first = await request("GET", "/admin/users", { token: admin.token });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.users.length, 20);
+    assert.deepEqual(first.body.pagination, { page: 1, limit: 20, total: 25, pages: 2 });
+    // The admin was created now, so it is newest; then members from newest to oldest.
+    assert.equal(first.body.users[0].email, admin.user.email);
+    assert.equal(first.body.users[1].name, "Member 24");
+    assert.deepEqual(Object.keys(first.body.users[1]).sort(), ["_id", "approvalStatus", "createdAt", "email", "name", "role"]);
+
+    const second = await request("GET", "/admin/users?page=2", { token: admin.token });
+    assert.equal(second.body.users.length, 5);
+    assert.deepEqual(second.body.pagination, { page: 2, limit: 20, total: 25, pages: 2 });
+    assert.deepEqual(second.body.users.map(({ name }) => name), ["Member 05", "Member 04", "Member 03", "Member 02", "Member 01"]);
+
+    const ids = new Set([...first.body.users, ...second.body.users].map(({ _id }) => _id));
+    assert.equal(ids.size, 25);
+  });
+
+  test("search matches part of a name or email, ignoring case", async () => {
+    const admin = await signedInUser({ role: "admin" });
+    await User.insertMany([
+      { name: "Alice Mukamana", email: "alice@example.com", passwordHash: "hash" },
+      { name: "Bob Habimana", email: "bob@retain.rw", passwordHash: "hash" },
+      { name: "Carol (test)", email: "carol@example.com", passwordHash: "hash" }
+    ]);
+
+    const byName = await request("GET", "/admin/users?search=MUKA", { token: admin.token });
+    assert.deepEqual(byName.body.users.map(({ name }) => name), ["Alice Mukamana"]);
+    assert.equal(byName.body.pagination.total, 1);
+
+    const byEmail = await request("GET", "/admin/users?search=Retain.RW", { token: admin.token });
+    assert.deepEqual(byEmail.body.users.map(({ name }) => name), ["Bob Habimana"]);
+
+    const special = await request("GET", "/admin/users?search=(test)", { token: admin.token });
+    assert.deepEqual(special.body.users.map(({ name }) => name), ["Carol (test)"]);
+
+    const none = await request("GET", "/admin/users?search=nobody", { token: admin.token });
+    assert.deepEqual(none.body, { users: [], pagination: { page: 1, limit: 20, total: 0, pages: 0 } });
+  });
+
+  test("status filters pending, and approved includes users with no stored status", async () => {
+    const admin = await signedInUser({ role: "admin" });
+    await User.create({ name: "Waiting", email: "waiting@example.com", passwordHash: "hash", approvalStatus: "pending" });
+    await User.collection.insertOne({ name: "Legacy", email: "legacy@example.com", role: "user", passwordHash: "hash", createdAt: new Date() });
+
+    const pending = await request("GET", "/admin/users?status=pending", { token: admin.token });
+    assert.deepEqual(pending.body.users.map(({ name }) => name), ["Waiting"]);
+    assert.equal(pending.body.pagination.total, 1);
+
+    const approved = await request("GET", "/admin/users?status=approved", { token: admin.token });
+    const names = approved.body.users.map(({ name }) => name);
+    assert.ok(names.includes("Legacy"));
+    assert.ok(!names.includes("Waiting"));
+    assert.equal(approved.body.pagination.total, 2);
+    assert.ok(approved.body.users.every(({ approvalStatus }) => approvalStatus === "approved"));
+
+    const combined = await request("GET", "/admin/users?status=pending&search=legacy", { token: admin.token });
+    assert.equal(combined.body.pagination.total, 0);
+  });
+
+  test("invalid query values return 400", async () => {
+    const admin = await signedInUser({ role: "admin" });
+    for (const query of ["limit=101", "limit=0", "page=0", "status=other", `search=${"x".repeat(101)}`]) {
+      const response = await request("GET", `/admin/users?${query}`, { token: admin.token });
+      assert.equal(response.status, 400, `expected 400 for ${query}`);
+    }
+  });
+});

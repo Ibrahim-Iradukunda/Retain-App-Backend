@@ -1,10 +1,11 @@
 import { Router } from "express";
+import { z } from "zod";
 import Budget from "../models/Budget.js";
 import Category from "../models/Category.js";
 import Expense from "../models/Expense.js";
 import User from "../models/User.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
-import { objectIdSchema } from "../utils/validation.js";
+import { escapeRegex, objectIdSchema } from "../utils/validation.js";
 import { TRACKING_MODES } from "../utils/trackingMode.js";
 
 const router = Router();
@@ -106,6 +107,38 @@ router.get("/insights", async (req, res) => {
 function withApprovalStatus(user) {
   return { ...user, approvalStatus: user.approvalStatus ?? "approved" };
 }
+
+const userListSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  search: z.string().trim().max(100).optional(),
+  status: z.enum(["pending", "approved"]).optional()
+});
+
+router.get("/users", async (req, res) => {
+  const query = userListSchema.parse(req.query);
+  const filter = {};
+  if (query.search) {
+    const pattern = { $regex: escapeRegex(query.search), $options: "i" };
+    filter.$or = [{ name: pattern }, { email: pattern }];
+  }
+  // Users with no stored approvalStatus predate approval and count as approved.
+  if (query.status) filter.approvalStatus = query.status === "pending" ? "pending" : { $ne: "pending" };
+
+  const [users, total] = await Promise.all([
+    User.find(filter)
+      .select(adminUserFields)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean(),
+    User.countDocuments(filter)
+  ]);
+  res.json({
+    users: users.map(withApprovalStatus),
+    pagination: { page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) }
+  });
+});
 
 router.patch("/users/:id/approve", async (req, res) => {
   const id = objectIdSchema.parse(req.params.id);
