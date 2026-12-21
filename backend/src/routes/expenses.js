@@ -3,6 +3,7 @@ import Expense from "../models/Expense.js";
 import { requireAuth } from "../middleware/auth.js";
 import { escapeRegex, expenseInputSchema, objectIdSchema } from "../utils/validation.js";
 import { z } from "zod";
+import { publish } from "../realtime/hub.js";
 import { optionalTrackingModeSchema, trackingModeFilter } from "../utils/trackingMode.js";
 
 const router = Router();
@@ -68,6 +69,7 @@ router.post("/", requireAuth, async (req, res) => {
   const input = expenseInputSchema.extend({ trackingMode: optionalTrackingModeSchema }).parse(req.body);
   const expense = await Expense.create({ ...input, user: req.user.id });
   await expense.populate("category", "name slug color");
+  publish("expenses", { userId: req.user.id });
   res.status(201).json({ expense });
 });
 
@@ -81,6 +83,7 @@ router.patch("/:id", requireAuth, async (req, res) => {
   if (!expense) {
     return res.status(404).json({ message: "Expense not found." });
   }
+  publish("expenses", { userId: req.user.id });
   return res.json({ expense });
 });
 
@@ -90,6 +93,7 @@ router.delete("/:id", requireAuth, async (req, res) => {
   if (!expense) {
     return res.status(404).json({ message: "Expense not found." });
   }
+  publish("expenses", { userId: req.user.id });
   return res.status(204).end();
 });
 

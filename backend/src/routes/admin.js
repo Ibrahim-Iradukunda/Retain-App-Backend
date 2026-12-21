@@ -4,6 +4,10 @@ import Budget from "../models/Budget.js";
 import Category from "../models/Category.js";
 import Expense from "../models/Expense.js";
 import User from "../models/User.js";
+import PasswordResetCode from "../models/PasswordResetCode.js";
+import PasswordResetRequest from "../models/PasswordResetRequest.js";
+import { disconnectUser, publish } from "../realtime/hub.js";
+import { generateResetCode, hashResetCode, RESET_CODE_TTL_MS } from "../utils/resetCode.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
 import { escapeRegex, objectIdSchema } from "../utils/validation.js";
 import { TRACKING_MODES } from "../utils/trackingMode.js";
@@ -150,6 +154,7 @@ router.patch("/users/:id/approve", async (req, res) => {
   if (!user) {
     return res.status(404).json({ message: "User not found." });
   }
+  publish("users", { userId: id });
   return res.json({ user });
 });
 
@@ -166,9 +171,72 @@ router.delete("/users/:id", async (req, res) => {
   if (user.role === "admin") {
     return res.status(409).json({ message: "Administrator accounts cannot be deleted here." });
   }
-  const [expenses, budgets] = await Promise.all([Expense.deleteMany({ user: id }), Budget.deleteMany({ user: id })]);
+  const [expenses, budgets] = await Promise.all([
+    Expense.deleteMany({ user: id }),
+    Budget.deleteMany({ user: id }),
+    PasswordResetCode.deleteMany({ user: id })
+  ]);
   await User.deleteOne({ _id: id });
+  disconnectUser(id);
+  publish("users");
   return res.json({ deleted: { user: id, expenses: expenses.deletedCount, budgets: budgets.deletedCount } });
+});
+
+
+const resetListSchema = z.object({
+  status: z.enum(["pending", "resolved", "dismissed"]).optional()
+});
+
+router.get("/password-resets", async (req, res) => {
+  const { status } = resetListSchema.parse(req.query);
+  const requests = await PasswordResetRequest.find(status ? { status } : {})
+    .select("email message status createdAt user")
+    .populate("user", "name email")
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(200)
+    .lean();
+  res.json({
+    requests: requests.map(({ _id, email, message, status: requestStatus, createdAt, user }) => ({
+      _id, email, message, status: requestStatus, createdAt, user: user ?? null
+    }))
+  });
+});
+
+router.delete("/password-resets/:id", async (req, res) => {
+  const id = objectIdSchema.parse(req.params.id);
+  const request = await PasswordResetRequest.findById(id).select("status");
+  if (!request) {
+    return res.status(404).json({ message: "Password reset request not found." });
+  }
+  // Only a pending request is dismissed; a resolved one keeps its history. Either way the request is gone from the list.
+  if (request.status === "pending") {
+    await PasswordResetRequest.updateOne({ _id: id }, { $set: { status: "dismissed" } });
+    publish("password-resets");
+  }
+  return res.status(204).end();
+});
+
+router.post("/users/:id/password-reset", async (req, res) => {
+  const id = objectIdSchema.parse(req.params.id);
+  const user = await User.findById(id).select("email").lean();
+  if (!user) {
+    return res.status(404).json({ message: "User not found." });
+  }
+  const code = generateResetCode();
+  const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MS);
+  // One live code per user: issuing a new one replaces, and so cancels, any earlier code.
+  await PasswordResetCode.findOneAndUpdate(
+    { user: id },
+    { $set: { codeHash: hashResetCode(id, code), expiresAt, failedAttempts: 0 } },
+    { upsert: true, runValidators: true }
+  );
+  await PasswordResetRequest.updateMany(
+    { status: "pending", $or: [{ user: id }, { email: user.email }] },
+    { $set: { status: "resolved" } }
+  );
+  publish("password-resets");
+  // The only time the plain code leaves the server.
+  return res.json({ code, expiresAt: expiresAt.toISOString() });
 });
 
 export default router;

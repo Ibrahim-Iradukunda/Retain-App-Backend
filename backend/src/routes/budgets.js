@@ -2,6 +2,7 @@ import { Router } from "express";
 import Budget from "../models/Budget.js";
 import { requireAuth } from "../middleware/auth.js";
 import { z } from "zod";
+import { publish } from "../realtime/hub.js";
 
 const router = Router();
 const budgetSchema = z.object({
@@ -25,6 +26,7 @@ router.put("/", requireAuth, async (req, res) => {
     { $set: { amount: input.amount } },
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
   );
+  publish("budgets", { userId: req.user.id });
   res.json({ budget });
 });
 

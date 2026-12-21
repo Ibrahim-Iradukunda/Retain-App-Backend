@@ -19,7 +19,10 @@ const userSchema = new mongoose.Schema(
     // Accounts created before approval existed have no stored value and are treated as approved.
     // Sign-up sets "pending" explicitly, so only new self-registered users wait for an administrator.
     approvalStatus: { type: String, enum: ["pending", "approved"], default: "approved" },
-    approvedAt: { type: Date }
+    approvedAt: { type: Date },
+    // Part of every JWT. Raising it (after a password reset) signs the user out everywhere.
+    tokenVersion: { type: Number, default: 0 },
+    passwordChangedAt: { type: Date }
   },
   { timestamps: true }
 );

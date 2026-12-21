@@ -4,6 +4,7 @@ import Expense from "../models/Expense.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
 import { objectIdSchema } from "../utils/validation.js";
 import { z } from "zod";
+import { publish } from "../realtime/hub.js";
 
 const router = Router();
 const categorySchema = z.object({
@@ -22,6 +23,7 @@ router.post("/", requireAuth, requireAdmin, async (req, res) => {
     ...input,
     slug: input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
   });
+  publish("categories", { everyone: true });
   res.status(201).json({ category });
 });
 
@@ -42,6 +44,7 @@ router.patch("/:id", requireAuth, requireAdmin, async (req, res) => {
   if (!category) {
     return res.status(404).json({ message: "Category not found." });
   }
+  publish("categories", { everyone: true });
   return res.json({ category });
 });
 
@@ -55,6 +58,7 @@ router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
   if (!category) {
     return res.status(404).json({ message: "Category not found." });
   }
+  publish("categories", { everyone: true });
   return res.status(204).end();
 });
 

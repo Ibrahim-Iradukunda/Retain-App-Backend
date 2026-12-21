@@ -11,8 +11,9 @@ export async function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.sub).select("_id name email role trackingMode approvalStatus");
-    if (!user) {
+    const user = await User.findById(payload.sub).select("_id name email role trackingMode approvalStatus tokenVersion");
+    // Tokens issued before tokenVersion existed carry no version and match the default of 0.
+    if (!user || (payload.ver ?? 0) !== (user.tokenVersion ?? 0)) {
       return res.status(401).json({ message: "Your session is no longer valid." });
     }
     if (user.approvalStatus === "pending") {

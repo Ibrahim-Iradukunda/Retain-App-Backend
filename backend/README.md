@@ -46,7 +46,8 @@ Set the values in `.env`:
 | `PORT`           | Local API port; defaults to `4000`.                                       |
 | `MONGODB_URI`    | MongoDB connection string for the Retain database.                        |
 | `JWT_SECRET`     | Random signing secret of at least 32 characters.                          |
-| `CORS_ORIGIN`    | Comma-separated, exact frontend origins; do not include trailing slashes. |
+| `CORS_ORIGIN`    | Comma-separated, exact frontend origins; do not include trailing slashes. `http://localhost:5173` is always allowed unless `NODE_ENV=production`. |
+| `TRUST_PROXY`    | Optional. Number of proxy hops in front of the API (or an Express `trust proxy` value), so rate limits see each visitor's real IP. |
 | `ADMIN_EMAIL`    | Optional email used by the admin bootstrap script.                        |
 | `ADMIN_PASSWORD` | Optional bootstrap password; must be at least 14 characters.              |
 
@@ -105,6 +106,9 @@ Any request that leaves out `trackingMode` behaves as `budget`, exactly as befor
 | `POST`   | `/api/auth/signin`                  | Public    | Sign in and receive a JWT.                                         |
 | `GET`    | `/api/auth/me`                      | Signed in | Return the current user.                                           |
 | `PATCH`  | `/api/users/me/tracking-mode`       | Signed in | Set the user's tracking mode: `{ "trackingMode": "budget|free" }`. |
+| `POST`   | `/api/auth/forgot-password`         | Public    | Ask an administrator for a password reset. Always answers the same. |
+| `POST`   | `/api/auth/reset-password`          | Public    | Set a new password with a one-time code from an administrator.     |
+| `GET`    | `/api/events`                       | Signed in | Live updates (Server-Sent Events); see below.                      |
 | `GET`    | `/api/categories`                   | Signed in | List categories.                                                   |
 | `POST`   | `/api/categories`                   | Admin     | Create a category.                                                 |
 | `PATCH`  | `/api/categories/:id`               | Admin     | Update a category.                                                 |
@@ -118,6 +122,9 @@ Any request that leaves out `trackingMode` behaves as `budget`, exactly as befor
 | `GET`    | `/api/dashboard?year=2026&month=10` | Signed in | Return personal monthly spending and budget summaries.             |
 | `GET`    | `/api/admin/insights`               | Admin     | Return platform-wide metrics and recent activity.                  |
 | `GET`    | `/api/admin/users`                  | Admin     | List all users: `page`, `limit` (max 100), `search`, `status=pending|approved`. |
+| `GET`    | `/api/admin/password-resets`        | Admin     | List reset requests, newest first; optional `status=pending|resolved|dismissed`. |
+| `DELETE` | `/api/admin/password-resets/:id`    | Admin     | Dismiss a pending reset request (`204`).                           |
+| `POST`   | `/api/admin/users/:id/password-reset` | Admin   | Issue a one-time reset code: `{ "code", "expiresAt" }`.            |
 | `PATCH`  | `/api/admin/users/:id/approve`      | Admin     | Approve a pending account so the user can sign in.                 |
 | `DELETE` | `/api/admin/users/:id`              | Admin     | Delete a user with all their expenses and budgets.                 |
 
@@ -153,6 +160,20 @@ The response includes `expenses` and pagination metadata (`page`, `limit`, `tota
 - `pendingUserCount` and `pendingUsers` (oldest first, up to 100) for accounts awaiting approval.
 
 `DELETE /api/admin/users/:id` returns `{ "deleted": { "user", "expenses", "budgets" } }`. It returns `409` for your own account or another administrator, and `404` for an unknown user.
+
+### Password reset (run by an administrator)
+
+1. On the sign-in page the user sends `POST /api/auth/forgot-password` with `{ "email", "message"? }` (message up to 300 characters). The answer is always `200 { "message": "If an account exists, an administrator will contact you." }`, so it never reveals which emails are registered. A repeated request refreshes the pending one. Limited to 5 an hour per email and 20 an hour per IP.
+2. The administrator sees it in `GET /api/admin/password-resets?status=pending` (`{ requests: [{ _id, email, message, status, createdAt, user: { _id, name, email } | null }] }`), checks who is asking, and either dismisses it or calls `POST /api/admin/users/:id/password-reset`.
+3. That returns `{ "code": "K7MPQ2XA", "expiresAt": "<ISO date>" }`. The code is 8 characters from A–Z and 2–9 without look-alikes (no I, O, 0, 1) and is valid for 24 hours. This is the only time it is shown: the server stores only an HMAC of it. A new code cancels the previous one, and the user's pending requests become `resolved`.
+4. The user sends `POST /api/auth/reset-password` with `{ "email", "code", "password" }` (same password rules as sign-up). Case, spaces and dashes in the code are ignored. Any problem with the email or code gives `400 { "message": "That reset code is invalid or has expired.", "code": "INVALID_RESET_CODE" }`. Failed attempts are limited to 5 per 15 minutes per email and IP, and 5 wrong guesses destroy the code.
+5. On success the password changes, the code is deleted, and every existing session is signed out (`tokenVersion` in the JWT is checked on each request).
+
+Rate-limited requests get `429 { "message", "code": "RATE_LIMITED" }`.
+
+### Live updates
+
+`GET /api/events` is a Server-Sent Events stream for the signed-in user (send the JWT in the `Authorization` header, e.g. with `fetch`). After each successful write it sends `data: {"topic": "expenses" | "budgets" | "categories" | "users" | "password-resets"}` (only the topic, never the data), and a `: ping` comment every 25 seconds to keep the connection open. Users hear about their own data, administrators about everything, and category changes go to everyone. A user's streams are closed when their password is reset or the account is deleted. The frontend refreshes the matching screens when an event arrives, and falls back to polling if the stream is unavailable. The open connections are kept in the server's memory, which works for a single instance; with more than one instance, put the connection map behind Redis pub/sub.
 
 Common errors use JSON responses: `400` for invalid input, `401` for missing/invalid authentication, `403` for insufficient role, `404` for missing resources, and `409` for conflicts such as deleting a category in use.
 
