@@ -74,7 +74,7 @@ Set `MONGODB_URI`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the local environment,
 npm run seed:admin
 ```
 
-The script creates the admin account if it does not exist. If the email already exists, it promotes that account and resets its password. Confirm the database URI before running this command, especially if it points to production. Do not put admin credentials in frontend code.
+The script creates the admin account if it does not exist. If the email already exists, it promotes that account, approves it, and resets its password. Confirm the database URI before running this command, especially if it points to production. Do not put admin credentials in frontend code.
 
 ## API
 
@@ -84,7 +84,19 @@ Protected endpoints require:
 Authorization: Bearer <JWT>
 ```
 
-Sign-up and sign-in return `{ "token": "...", "user": { "id": "...", "name": "...", "email": "...", "role": "user|admin" } }`.
+A user object is `{ "id", "name", "email", "role": "user|admin", "trackingMode": "budget|free", "approvalStatus": "pending|approved" }`.
+
+- Sign-in returns `{ "token": "...", "user": { ... } }`. A user still waiting for approval gets `403` with `{ "message": "...", "code": "PENDING_APPROVAL" }`.
+- Sign-up returns `201` with `{ "user": { ..., "approvalStatus": "pending" }, "pendingApproval": true, "message": "..." }` and **no token**: an administrator must approve the account first. Accounts that existed before approval was added stay approved.
+
+### Tracking modes
+
+Each user can track spending in one of two modes. They keep separate expenses: an expense recorded in one mode never appears in the other.
+
+- `budget` (default): set a monthly budget, then record expenses against it.
+- `free`: record expenses with no budget; every expense adds to the month's `totalBudgetUsed`.
+
+Any request that leaves out `trackingMode` behaves as `budget`, exactly as before. An unknown value returns `400`. Expenses saved before modes existed are `budget` expenses; `npm run migrate` (also run automatically on start) writes that value into them.
 
 | Method   | Endpoint                            | Access    | Purpose                                                            |
 | -------- | ----------------------------------- | --------- | ------------------------------------------------------------------ |
@@ -92,6 +104,7 @@ Sign-up and sign-in return `{ "token": "...", "user": { "id": "...", "name": "..
 | `POST`   | `/api/auth/signup`                  | Public    | Create a user account.                                             |
 | `POST`   | `/api/auth/signin`                  | Public    | Sign in and receive a JWT.                                         |
 | `GET`    | `/api/auth/me`                      | Signed in | Return the current user.                                           |
+| `PATCH`  | `/api/users/me/tracking-mode`       | Signed in | Set the user's tracking mode: `{ "trackingMode": "budget|free" }`. |
 | `GET`    | `/api/categories`                   | Signed in | List categories.                                                   |
 | `POST`   | `/api/categories`                   | Admin     | Create a category.                                                 |
 | `PATCH`  | `/api/categories/:id`               | Admin     | Update a category.                                                 |
@@ -104,6 +117,8 @@ Sign-up and sign-in return `{ "token": "...", "user": { "id": "...", "name": "..
 | `PUT`    | `/api/budgets`                      | Signed in | Create or update a monthly budget.                                 |
 | `GET`    | `/api/dashboard?year=2026&month=10` | Signed in | Return personal monthly spending and budget summaries.             |
 | `GET`    | `/api/admin/insights`               | Admin     | Return platform-wide metrics and recent activity.                  |
+| `PATCH`  | `/api/admin/users/:id/approve`      | Admin     | Approve a pending account so the user can sign in.                 |
+| `DELETE` | `/api/admin/users/:id`              | Admin     | Delete a user with all their expenses and budgets.                 |
 
 ### Expense Listing
 
@@ -114,6 +129,13 @@ Sign-up and sign-in return `{ "token": "...", "user": { "id": "...", "name": "..
 - `category`, `paymentMethod`, `from`, and `to` for filtering.
 - `minAmount` and `maxAmount` for amount filtering.
 - `sortBy=date|amount` and `order=asc|desc` for sorting.
+- `trackingMode=budget|free` (default `budget`) to choose which mode's expenses to list.
+
+`POST /api/expenses` accepts an optional `trackingMode` (default `budget`). `PATCH /api/expenses/:id` ignores `trackingMode`: an expense keeps the mode it was created in.
+
+### Dashboard
+
+`GET /api/dashboard?year=&month=&trackingMode=` returns `year`, `month`, `trackingMode`, `totalSpent`, `expenseCount`, `highestExpense`, `budget`, `remaining`, `budgetStatus`, `byCategory` and `recentExpenses`, counting only expenses in the chosen mode. In `free` mode, `budget` and `remaining` are `0`, `budgetStatus` is `"not-set"`, a saved budget is never used, and `totalBudgetUsed` (equal to `totalSpent`) is added.
 
 The response includes `expenses` and pagination metadata (`page`, `limit`, `total`, and `pages`). Both returned expenses and the count are scoped to the authenticated user.
 
@@ -125,7 +147,11 @@ The response includes `expenses` and pagination metadata (`page`, `limit`, `tota
 - `currentMonthExpenseCount`, based on expense `createdAt` timestamps in the current UTC month.
 - `categoryStats` for all categories, including unused categories, with `{ category, color, total, count }` fields.
 - `topCategories` and `bottomCategories`, ranked by expense count and limited to five each.
-- `recentUsers` and `recentExpenses`.
+- `recentUsers` (each with `approvalStatus`) and `recentExpenses`.
+- `expenseCountByMode` and `totalSpendingByMode`, e.g. `{ "budget": 10, "free": 4 }`. The overall totals include both modes.
+- `pendingUserCount` and `pendingUsers` (oldest first, up to 100) for accounts awaiting approval.
+
+`DELETE /api/admin/users/:id` returns `{ "deleted": { "user", "expenses", "budgets" } }`. It returns `409` for your own account or another administrator, and `404` for an unknown user.
 
 Common errors use JSON responses: `400` for invalid input, `401` for missing/invalid authentication, `403` for insufficient role, `404` for missing resources, and `409` for conflicts such as deleting a category in use.
 

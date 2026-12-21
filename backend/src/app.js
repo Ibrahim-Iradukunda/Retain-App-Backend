@@ -8,6 +8,7 @@ import expenseRoutes from "./routes/expenses.js";
 import budgetRoutes from "./routes/budgets.js";
 import dashboardRoutes from "./routes/dashboard.js";
 import adminRoutes from "./routes/admin.js";
+import userRoutes from "./routes/users.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 
 const app = express();
@@ -32,6 +33,7 @@ app.use("/api/expenses", expenseRoutes);
 app.use("/api/budgets", budgetRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/users", userRoutes);
 app.use(notFound);
 app.use(errorHandler);
 

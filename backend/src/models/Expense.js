@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { DEFAULT_TRACKING_MODE, TRACKING_MODES } from "../utils/trackingMode.js";
 
 const expenseSchema = new mongoose.Schema(
   {
@@ -12,11 +13,14 @@ const expenseSchema = new mongoose.Schema(
       required: true,
       enum: ["cash", "card", "bank transfer", "mobile money", "other"]
     },
-    notes: { type: String, trim: true, maxlength: 500, default: "" }
+    notes: { type: String, trim: true, maxlength: 500, default: "" },
+    // "budget" expenses count against a monthly budget; "free" expenses are tracked with no budget.
+    trackingMode: { type: String, enum: TRACKING_MODES, default: DEFAULT_TRACKING_MODE, required: true }
   },
   { timestamps: true }
 );
 
 expenseSchema.index({ user: 1, date: -1 });
+expenseSchema.index({ user: 1, trackingMode: 1, date: -1 });
 
 export default mongoose.model("Expense", expenseSchema);

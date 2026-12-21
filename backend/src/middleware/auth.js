@@ -1,6 +1,8 @@
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 
+export const PENDING_APPROVAL_MESSAGE = "Your account is waiting for administrator approval.";
+
 export async function requireAuth(req, res, next) {
   const token = req.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
   if (!token) {
@@ -9,9 +11,12 @@ export async function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.sub).select("_id name email role");
+    const user = await User.findById(payload.sub).select("_id name email role trackingMode approvalStatus");
     if (!user) {
       return res.status(401).json({ message: "Your session is no longer valid." });
+    }
+    if (user.approvalStatus === "pending") {
+      return res.status(403).json({ message: PENDING_APPROVAL_MESSAGE, code: "PENDING_APPROVAL" });
     }
     req.user = user;
     return next();

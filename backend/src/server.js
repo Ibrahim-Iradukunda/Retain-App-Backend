@@ -2,6 +2,7 @@ import "dotenv/config";
 import app from "./app.js";
 import { connectToDatabase } from "./config/db.js";
 import Category from "./models/Category.js";
+import { backfillDefaults } from "./migrations/backfillDefaults.js";
 
 const defaultCategories = [
   ["Food", "#e69f6a"],
@@ -22,6 +23,8 @@ async function start() {
     const slug = name.toLowerCase();
     return Category.updateOne({ slug }, { $setOnInsert: { name, slug, color } }, { upsert: true });
   }));
+  const backfill = await backfillDefaults();
+  if (Object.values(backfill).some((count) => count > 0)) console.info("Backfilled defaults:", backfill);
 
   const port = Number(process.env.PORT ?? 4000);
   const server = app.listen(port, () => console.info(`Retain API listening on port ${port}.`));

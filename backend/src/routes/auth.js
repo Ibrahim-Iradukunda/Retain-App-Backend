@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import User from "../models/User.js";
-import { requireAuth } from "../middleware/auth.js";
+import { PENDING_APPROVAL_MESSAGE, requireAuth } from "../middleware/auth.js";
 
 const router = Router();
 const signUpSchema = z.object({
@@ -20,8 +20,15 @@ function createToken(user) {
   return jwt.sign({ sub: user.id }, process.env.JWT_SECRET, { expiresIn: "7d" });
 }
 
-function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role };
+export function publicUser(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    trackingMode: user.trackingMode ?? "budget",
+    approvalStatus: user.approvalStatus ?? "approved"
+  };
 }
 
 router.post("/signup", async (req, res) => {
@@ -30,9 +37,11 @@ router.post("/signup", async (req, res) => {
   const user = await User.create({
     name: input.name,
     email: input.email.toLowerCase(),
-    passwordHash: await bcrypt.hash(input.password, 12)
+    passwordHash: await bcrypt.hash(input.password, 12),
+    // New accounts cannot use the app until an administrator approves them, so no token is issued yet.
+    approvalStatus: "pending"
   });
-  return res.status(201).json({ token: createToken(user), user: publicUser(user) });
+  return res.status(201).json({ user: publicUser(user), pendingApproval: true, message: PENDING_APPROVAL_MESSAGE });
 });
 
 router.post("/signin", async (req, res) => {
@@ -40,6 +49,10 @@ router.post("/signin", async (req, res) => {
   const user = await User.findOne({ email: input.email.toLowerCase() }).select("+passwordHash");
   if (!user || !(await user.verifyPassword(input.password))) {
     return res.status(401).json({ message: "Email or password is incorrect." });
+  }
+  // Checked only after the password, so the approval state is never revealed to someone without it.
+  if (user.approvalStatus === "pending") {
+    return res.status(403).json({ message: PENDING_APPROVAL_MESSAGE, code: "PENDING_APPROVAL" });
   }
   return res.json({ token: createToken(user), user: publicUser(user) });
 });

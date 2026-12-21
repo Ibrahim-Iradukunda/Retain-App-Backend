@@ -16,6 +16,7 @@ async function main() {
   const user = await User.findOne({ email });
   if (user) {
     user.role = "admin";
+    user.approvalStatus = "approved";
     user.passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12);
     await user.save();
   } else {
@@ -23,7 +24,8 @@ async function main() {
       name: "Retain Administrator",
       email,
       passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12),
-      role: "admin"
+      role: "admin",
+      approvalStatus: "approved"
     });
   }
   console.info(`Administrator account ready for ${email}.`);

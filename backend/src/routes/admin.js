@@ -1,8 +1,11 @@
 import { Router } from "express";
+import Budget from "../models/Budget.js";
 import Category from "../models/Category.js";
 import Expense from "../models/Expense.js";
 import User from "../models/User.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
+import { objectIdSchema } from "../utils/validation.js";
+import { TRACKING_MODES } from "../utils/trackingMode.js";
 
 const router = Router();
 // Every admin endpoint in this router requires both a valid JWT and the admin role.
@@ -30,9 +33,24 @@ export function getCategoryRankings(categoryStats) {
   };
 }
 
+export function getModeBreakdown(modeStats) {
+  const expenseCountByMode = Object.fromEntries(TRACKING_MODES.map((mode) => [mode, 0]));
+  const totalSpendingByMode = Object.fromEntries(TRACKING_MODES.map((mode) => [mode, 0]));
+  for (const { _id: mode, count, total } of modeStats) {
+    expenseCountByMode[mode] = (expenseCountByMode[mode] ?? 0) + count;
+    totalSpendingByMode[mode] = (totalSpendingByMode[mode] ?? 0) + total;
+  }
+  return { expenseCountByMode, totalSpendingByMode };
+}
+
+const adminUserFields = "name email role approvalStatus createdAt";
+
 router.get("/insights", async (req, res) => {
-  const [registeredUsers, expenseStats, categoryStats, currentMonthExpenseCount, recentUsers, recentExpenses] = await Promise.all([
+  const [
+    registeredUsers, expenseStats, categoryStats, currentMonthExpenseCount, recentUsers, recentExpenses, modeStats, pendingUsers
+  ] = await Promise.all([
     User.countDocuments(),
+    // Platform totals deliberately include both tracking modes.
     Expense.aggregate([{ $group: { _id: null, count: { $sum: 1 }, total: { $sum: "$amount" } } }]),
     // Start with categories so unused ones remain available for the least-used ranking.
     Category.aggregate([
@@ -58,8 +76,13 @@ router.get("/insights", async (req, res) => {
       }
     ]),
     Expense.countDocuments(getCurrentMonthExpenseFilter()),
-    User.find().select("name email createdAt").sort({ createdAt: -1 }).limit(5).lean(),
-    Expense.find().populate("user", "name email").populate("category", "name").sort({ createdAt: -1 }).limit(5).lean()
+    User.find().select(adminUserFields).sort({ createdAt: -1 }).limit(5).lean(),
+    Expense.find().populate("user", "name email").populate("category", "name").sort({ createdAt: -1 }).limit(5).lean(),
+    // Expenses saved before tracking modes existed count as "budget".
+    Expense.aggregate([
+      { $group: { _id: { $ifNull: ["$trackingMode", "budget"] }, count: { $sum: 1 }, total: { $sum: "$amount" } } }
+    ]),
+    User.find({ approvalStatus: "pending" }).select(adminUserFields).sort({ createdAt: 1 }).limit(100).lean()
   ]);
   categoryStats.sort((left, right) => right.total - left.total || left.category.localeCompare(right.category));
   const { topCategories, bottomCategories } = getCategoryRankings(categoryStats);
@@ -72,9 +95,47 @@ router.get("/insights", async (req, res) => {
     categoryStats,
     topCategories,
     bottomCategories,
-    recentUsers,
-    recentExpenses
+    recentUsers: recentUsers.map(withApprovalStatus),
+    recentExpenses,
+    ...getModeBreakdown(modeStats),
+    pendingUserCount: pendingUsers.length,
+    pendingUsers: pendingUsers.map(withApprovalStatus)
   });
+});
+
+function withApprovalStatus(user) {
+  return { ...user, approvalStatus: user.approvalStatus ?? "approved" };
+}
+
+router.patch("/users/:id/approve", async (req, res) => {
+  const id = objectIdSchema.parse(req.params.id);
+  const user = await User.findByIdAndUpdate(
+    id,
+    { $set: { approvalStatus: "approved", approvedAt: new Date() } },
+    { new: true, runValidators: true }
+  ).select(adminUserFields).lean();
+  if (!user) {
+    return res.status(404).json({ message: "User not found." });
+  }
+  return res.json({ user });
+});
+
+// Removes the account and everything it owns, so no orphaned expenses or budgets remain.
+router.delete("/users/:id", async (req, res) => {
+  const id = objectIdSchema.parse(req.params.id);
+  if (id === req.user.id) {
+    return res.status(409).json({ message: "You cannot delete your own account." });
+  }
+  const user = await User.findById(id).select("role").lean();
+  if (!user) {
+    return res.status(404).json({ message: "User not found." });
+  }
+  if (user.role === "admin") {
+    return res.status(409).json({ message: "Administrator accounts cannot be deleted here." });
+  }
+  const [expenses, budgets] = await Promise.all([Expense.deleteMany({ user: id }), Budget.deleteMany({ user: id })]);
+  await User.deleteOne({ _id: id });
+  return res.json({ deleted: { user: id, expenses: expenses.deletedCount, budgets: budgets.deletedCount } });
 });
 
 export default router;

@@ -107,6 +107,9 @@ test("MongoDB models define the required Retain collections and fields", () => {
     notes: "Team lunch"
   });
   assert.equal(expense.validateSync(), undefined);
+  assert.equal(expense.trackingMode, "budget");
+  assert.equal(new Expense({ ...expense.toObject(), _id: undefined, trackingMode: "monthly" }).validateSync()?.errors.trackingMode?.kind, "enum");
+  assert.equal(user.trackingMode, "budget");
 
   const budget = new Budget({ user: user._id, year: 2026, month: 10, amount: 250000 });
   assert.equal(budget.validateSync(), undefined);

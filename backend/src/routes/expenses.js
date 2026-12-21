@@ -3,6 +3,7 @@ import Expense from "../models/Expense.js";
 import { requireAuth } from "../middleware/auth.js";
 import { escapeRegex, expenseInputSchema, objectIdSchema } from "../utils/validation.js";
 import { z } from "zod";
+import { optionalTrackingModeSchema, trackingModeFilter } from "../utils/trackingMode.js";
 
 const router = Router();
 const listSchema = z.object({
@@ -16,8 +17,11 @@ const listSchema = z.object({
   maxAmount: z.coerce.number().min(0).optional(),
   search: z.string().trim().max(100).optional(),
   sortBy: z.enum(["date", "amount"]).default("date"),
-  order: z.enum(["asc", "desc"]).default("desc")
+  order: z.enum(["asc", "desc"]).default("desc"),
+  trackingMode: optionalTrackingModeSchema
 });
+// trackingMode is not part of the update schema, so Zod strips it: an expense keeps the mode it was created in.
+const expenseUpdateSchema = expenseInputSchema.partial().refine((value) => Object.keys(value).length > 0);
 
 router.get("/", requireAuth, async (req, res) => {
   const query = listSchema.parse(req.query);
@@ -29,7 +33,8 @@ router.get("/", requireAuth, async (req, res) => {
   }
 
   // Scope both the listed records and their pagination count to the signed-in user.
-  const filter = { user: req.user.id };
+  // Each tracking mode keeps its own expenses, so a list only ever contains one mode.
+  const filter = { user: req.user.id, trackingMode: trackingModeFilter(query.trackingMode) };
   if (query.category) filter.category = query.category;
   if (query.paymentMethod) filter.paymentMethod = query.paymentMethod;
   if (query.from || query.to) {
@@ -60,7 +65,7 @@ router.get("/", requireAuth, async (req, res) => {
 });
 
 router.post("/", requireAuth, async (req, res) => {
-  const input = expenseInputSchema.parse(req.body);
+  const input = expenseInputSchema.extend({ trackingMode: optionalTrackingModeSchema }).parse(req.body);
   const expense = await Expense.create({ ...input, user: req.user.id });
   await expense.populate("category", "name slug color");
   res.status(201).json({ expense });
@@ -68,10 +73,9 @@ router.post("/", requireAuth, async (req, res) => {
 
 router.patch("/:id", requireAuth, async (req, res) => {
   const id = objectIdSchema.parse(req.params.id);
-  const input = expenseInputSchema.partial().refine((value) => Object.keys(value).length > 0);
   const expense = await Expense.findOneAndUpdate(
     { _id: id, user: req.user.id },
-    input.parse(req.body),
+    expenseUpdateSchema.parse(req.body),
     { new: true, runValidators: true }
   ).populate("category", "name slug color");
   if (!expense) {
